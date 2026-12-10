@@ -73,8 +73,11 @@ func (cv *CommitmentValue) Marshal( /*@ ghost p perm @*/ ) (r []byte) {
 	return buf.Bytes()
 }
 
-// @ preserves noPerm < p && acc(utils.BytesMem(commitment), p) && acc(cv.Inv(), p)
-func VerifyCommitmentValue(commitment []byte, cv *CommitmentValue /*@, ghost p perm @*/) bool {
+// "Commitments are computed with HMAC [RFC2104] using the hash function
+// specified by the cipher suite."  (§11.6)
+// @ preserves noPerm < p && acc(cv.Inv(), p)
+// @ ensures ok ==> utils.BytesMem(r)
+func ComputeCommitment(cv *CommitmentValue /*@, ghost p perm @*/) (r []byte, ok bool) {
 	// See https://www.ietf.org/archive/id/draft-ietf-keytrans-protocol-04.html#section-15.1-8.3.1
 	kc := []byte{0xd8, 0x21, 0xf8, 0x79, 0x0d, 0x97, 0x70, 0x97, 0x96, 0xb4, 0xd7, 0x90, 0x33, 0x57, 0xc3, 0xf5}
 
@@ -85,13 +88,35 @@ func VerifyCommitmentValue(commitment []byte, cv *CommitmentValue /*@, ghost p p
 	version := cv.Version
 	// @ fold acc(cv.Inv(), p)
 	if labelLen > MaxLabelLen || version > MaxUint32 {
+		return nil, false
+	}
+
+	mac := hmac.New(sha256.New, kc /*@, perm(1/2) @*/)
+	mac.Write(cv.Marshal( /*@ p @*/ ) /*@, p @*/)
+
+	// Convert from hash.Hash to bytes.
+	r = mac.Sum(nil /*@, noPerm @*/)
+	if r == nil {
+		return nil, false
+	}
+
+	// @ fold utils.BytesMem(r)
+	return r, true
+}
+
+// Given a commitment and a CommitmentValue, compute the expected commitment for
+// the CommitmentValue and check that it matches the given commitment.
+// @ preserves noPerm < p && acc(utils.BytesMem(commitment), p) && acc(cv.Inv(), p)
+func VerifyCommitmentValue(commitment []byte, cv *CommitmentValue /*@, ghost p perm @*/) bool {
+	expected, ok := ComputeCommitment(cv /*@, p @*/)
+	if !ok {
 		return false
 	}
 
 	// @ unfold acc(utils.BytesMem(commitment), p)
-	mac := hmac.New(sha256.New, kc /*@, perm(1/2) @*/)
-	mac.Write(cv.Marshal( /*@ p @*/ ) /*@, p @*/)
-	r := hmac.Equal(commitment, mac.Sum(nil /*@, noPerm @*/) /*@, p @*/)
+	// @ unfold utils.BytesMem(expected)
+	r := hmac.Equal(commitment, expected /*@, p @*/)
+	// @ fold utils.BytesMem(expected)
 	// @ fold acc(utils.BytesMem(commitment), p)
 	return r
 }
