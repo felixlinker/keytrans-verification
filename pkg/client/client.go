@@ -165,11 +165,11 @@ func (st *UserState) VerifyLatest(query *SearchRequest, resp *SearchResponse) (r
 		}
 	}
 
-	var lookups *search.Lookups
+	var lookups *proofs.Lookups
 	if err == nil {
 		// @ unfold acc(st.Inv())
 		// @ unfold acc(st.Config.Inv())
-		lookups, err = search.MkLookups(label, *resp.Version, st.Config.VrfPublicKey, resp.Binary_ladder, targetCommitment /*@, perm(1/2) @*/)
+		lookups, err = proofs.MkLookups(label, *resp.Version, st.Config.VrfPublicKey, resp.Binary_ladder, targetCommitment /*@, perm(1/2) @*/)
 		// @ fold acc(st.Config.Inv())
 		// @ fold acc(st.Inv())
 	}
@@ -230,7 +230,7 @@ func VerifyLatestKey(cv *crypto.CommitmentValue, lookups *search.Lookups, prefix
 	for idx := 0; idx < len(prefixTrees) && err == nil; idx++ {
 		// TODO: Check monitoring
 		// @ unfold acc(prefix.PrefixesInv(prefixTrees), p)
-		commitment, err = lookups.CheckPrefixTree(prefixTrees[idx] /*@, p/2 @*/)
+		commitment, err = search.CheckPrefixTree(lookups, prefixTrees[idx] /*@, p/2 @*/)
 		if commitment != nil && err == nil {
 			if !crypto.VerifyCommitmentValue(commitment, cv /*@, p @*/) {
 				err = errors.New("commitments did not match")
