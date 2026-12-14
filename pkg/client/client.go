@@ -144,11 +144,32 @@ func (st *UserState) VerifyLatest(query *SearchRequest, resp *SearchResponse) (r
 	}
 
 	// Phase 3: Build prefix pts
+
+	// "Compute the commitment to the value of the target version with opening
+	// and value."  (§13.1)
+	var targetCommitment []byte
+	var targetCommitmentValue /*@@@*/ crypto.CommitmentValue
+	if err == nil {
+		targetCommitmentValue = crypto.CommitmentValue{
+			Opening: resp.Opening,
+			Label:   label,
+			Version: *resp.Version,
+			Update:  resp.Value,
+		}
+		// @ fold acc(targetCommitmentValue.Inv())
+		var ok bool
+		targetCommitment, ok = crypto.ComputeCommitment(&targetCommitmentValue /*@, perm(1/2) @*/)
+		// @ unfold acc(targetCommitmentValue.Inv())
+		if !ok {
+			err = errors.New("failed to compute commitment value for the target version")
+		}
+	}
+
 	var lookups *search.Lookups
 	if err == nil {
 		// @ unfold acc(st.Inv())
 		// @ unfold acc(st.Config.Inv())
-		lookups, err = search.MkLookups(label, *resp.Version, st.Config.VrfPublicKey, resp.Binary_ladder /*@, perm(1/2) @*/)
+		lookups, err = search.MkLookups(label, *resp.Version, st.Config.VrfPublicKey, resp.Binary_ladder, targetCommitment /*@, perm(1/2) @*/)
 		// @ fold acc(st.Config.Inv())
 		// @ fold acc(st.Inv())
 	}
@@ -161,16 +182,10 @@ func (st *UserState) VerifyLatest(query *SearchRequest, resp *SearchResponse) (r
 	// Phase 4: VerifyLatestKey
 	if err == nil {
 		// TODO: Monitoring
-		cv /*@@@*/ := crypto.CommitmentValue{
-			Opening: resp.Opening,
-			Label:   label,
-			Version: *resp.Version,
-			Update:  resp.Value,
-		}
-		// @ fold acc(cv.Inv())
+		// @ fold acc(targetCommitmentValue.Inv())
 		// @ ghost var p perm
-		_, err = VerifyLatestKey(&cv, lookups, pts /*@, perm(1/2) @*/)
-		// @ unfold acc(cv.Inv())
+		_, err = VerifyLatestKey(&targetCommitmentValue, *resp.Version, lookups, pts /*@, perm(1/2) @*/)
+		// @ unfold acc(targetCommitmentValue.Inv())
 	}
 
 	// Phase 5: Single return
