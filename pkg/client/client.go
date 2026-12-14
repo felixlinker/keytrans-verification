@@ -88,17 +88,13 @@ pred (s *SearchResponse) Inv() {
 }
 @*/
 
-// @ requires noPerm < p
-// @ requires acc(proofs.PrefixProofsInv(prfs)) && acc(proofs.BinaryLadderStepsInv(ladder))
-// @ preserves acc(utils.BytesMem(label), p)
+// @ requires noPerm < p && p <= 1
+// @ requires acc(proofs.PrefixProofsInv(prfs))
 // @ preserves acc(st.Inv(), p)
+// @ preserves acc(lookups.Inv(), p)
 // @ ensures err == nil ==> 0 < len(pts) && prefix.PrefixesInv(pts)
-func (st *UserState) buildPrefixes(label []byte, version uint64, prfs []*proofs.PrefixProof, ladder []*proofs.BinaryLadderStep /*@, ghost p perm @*/) (pts []*prefix.Tree, err error) {
-	// @ unfold acc(st.Inv(), p)
-	// @ unfold acc(st.Config.Inv(), p)
-	err = proofs.PullLeaves(prfs, ladder, st.Config.VrfPublicKey, label, version /*@, p/2 @*/)
-	// @ fold acc(st.Config.Inv(), p)
-	// @ fold acc(st.Inv(), p)
+func (st *UserState) buildPrefixes(lookups *proofs.Lookups, prfs []*proofs.PrefixProof /*@, ghost p perm @*/) (pts []*prefix.Tree, err error) {
+	err = proofs.PullLeaves(prfs, lookups /*@, p/2 @*/)
 	if err == nil {
 		pts, err = st.MkPrefixes(prfs /*@, p/2 @*/)
 	}
@@ -176,7 +172,7 @@ func (st *UserState) VerifyLatest(query *SearchRequest, resp *SearchResponse) (r
 
 	var pts []*prefix.Tree
 	if err == nil {
-		pts, err = st.buildPrefixes(label, *resp.Version, resp.Search.Prefix_proofs, resp.Binary_ladder /*@, perm(1/2) @*/)
+		pts, err = st.buildPrefixes(lookups, resp.Search.Prefix_proofs /*@, perm(1/2) @*/)
 	}
 
 	// Phase 4: VerifyLatestKey
@@ -184,7 +180,7 @@ func (st *UserState) VerifyLatest(query *SearchRequest, resp *SearchResponse) (r
 		// TODO: Monitoring
 		// @ fold acc(targetCommitmentValue.Inv())
 		// @ ghost var p perm
-		_, err = VerifyLatestKey(&targetCommitmentValue, *resp.Version, lookups, pts /*@, perm(1/2) @*/)
+		_, err = VerifyLatestKey(&targetCommitmentValue, lookups, pts /*@, perm(1/2) @*/)
 		// @ unfold acc(targetCommitmentValue.Inv())
 	}
 
@@ -212,7 +208,7 @@ type MonitoringMapEntry struct {
 // // @		unfolding acc(resp.Inv(), p) in low(*resp.Version)
 // // @ decreases
 // returns an error if verification fails and a non-nil map entry if an entry needs to be monitored
-func VerifyLatestKey(cv *crypto.CommitmentValue, lookups *search.Lookups, prefixTrees []*prefix.Tree /*@, ghost p perm @*/) (entry *MonitoringMapEntry, err error) {
+func VerifyLatestKey(cv *crypto.CommitmentValue, lookups *proofs.Lookups, prefixTrees []*prefix.Tree /*@, ghost p perm @*/) (entry *MonitoringMapEntry, err error) {
 	// we use `err` to skip loop iterations instead of
 	// returning early, which is not yet supported by Gobra's hypermode.
 
