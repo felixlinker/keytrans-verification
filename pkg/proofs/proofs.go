@@ -1,11 +1,10 @@
 package proofs
 
 import (
+	"crypto/sha256"
 	"errors"
 
-	"github.com/felixlinker/keytrans-verification/pkg/crypto"
 	"github.com/felixlinker/keytrans-verification/pkg/utils"
-	// @ "crypto/sha256"
 )
 
 type NodeValue = []byte
@@ -17,8 +16,12 @@ pred NodeValuesInv(vs []NodeValue) {
 @*/
 
 type BinaryLadderStep struct {
-	Proof      []byte // opaque proof[VRF.Np] — variable length per VRF scheme
-	Commitment []byte // optional<HashValue> - only use for versions that should exist
+	Proof []byte // opaque proof[VRF.Np] — variable length per VRF scheme
+
+	// "The commitment field is omitted only for versions of the label that
+	// don't exist and for the target version of the label, as the commitment to
+	// the target version is computed from opening and value."  (§13.1)
+	Commitment []byte // optional<HashValue>
 }
 
 /*@
@@ -101,63 +104,63 @@ pred PrefixProofsInv(ps []*PrefixProof) {
 
 // @ requires  noPerm < p
 // @ preserves PrefixProofsInv(prfs)
-// @ preserves acc(BinaryLadderStepsInv(ladder), p) && acc(utils.BytesMem(pk), p) && acc(utils.BytesMem(label), p)
-func PullLeaves(prfs []*PrefixProof, ladder []*BinaryLadderStep, pk []byte, label []byte, version uint64 /*@, ghost p perm @*/) (err error) {
+// @ preserves acc(ls.Inv(), p)
+func PullLeaves(prfs []*PrefixProof, ls *Lookups /*@, ghost p perm @*/) (err error) {
 	// The ladder is positional: entry i proves the version at ladder index i,
 	// so each step's search key is the VRF of its own version.
-	steps /*@, tmp @*/ := FullBinaryLadderSteps(version /*@, 0 @*/)
+	// @ unfold acc(ls.Inv(), p)
+	// @ assume 0 <= ls.Version
+	steps /*@, idx @*/ := FullBinaryLadderSteps(ls.Version /*@, ls.Version @*/)
+	// @ fold acc(ls.Inv(), p)
+
 	// @ unfold BinaryLadderInv(steps)
-	if len(steps) != len(ladder) {
-		err = errors.New("wrong number of binary ladder steps")
-	} else {
-		// @ invariant PrefixProofsInv(prfs)
-		// @ invariant acc(BinaryLadderStepsInv(ladder), p/2) && acc(utils.BytesMem(pk), p/2) && acc(utils.BytesMem(label), p/2)
-		// @ invariant acc(steps, 1/2)
-		// @ invariant 0 <= i && i <= len(prfs)
-		for i := 0; i < len(prfs) && err == nil; i++ {
-			// @ unfold PrefixProofsInv(prfs)
-			err = pullLeaves(prfs[i], ladder, pk, label, steps /*@, p/4 @*/)
-			// @ fold PrefixProofsInv(prfs)
-		}
+	// @ invariant PrefixProofsInv(prfs)
+	// @ invariant acc(steps, 1/2)
+	// @ invariant acc(ls.Inv(), p)
+	// @ invariant 0 <= i && i <= len(prfs)
+	for i := 0; i < len(prfs) && err == nil; i++ {
+		// @ unfold PrefixProofsInv(prfs)
+		err = pullLeaves(prfs[i], ls, steps /*@, p/4 @*/)
+		// @ fold PrefixProofsInv(prfs)
 	}
 	return
 }
 
 // @ requires  noPerm < p
-// @ requires  len(steps) == len(ladder)
 // @ preserves prf.Inv()
-// @ preserves acc(BinaryLadderStepsInv(ladder), p) && acc(utils.BytesMem(pk), p) && acc(utils.BytesMem(label), p)
+// @ preserves acc(ls.Inv(), p)
 // @ preserves acc(steps, 1/4)
-func pullLeaves(prf *PrefixProof, ladder []*BinaryLadderStep, pk []byte, label []byte, steps []uint64 /*@, ghost p perm @*/) (err error) {
+func pullLeaves(prf *PrefixProof, ls *Lookups, steps []uint64 /*@, ghost p perm @*/) (err error) {
 	// @ unfold prf.Inv()
-	if len(ladder) < len(prf.Results) {
+	if len(steps) < len(prf.Results) {
 		err = errors.New("too few binary ladder steps")
 	} else {
 		// @ invariant acc(prf) && PrefixSearchResultsInv(prf.Results) && NodeValuesInv(prf.Elements)
-		// @ invariant 0 <= i && i <= len(prf.Results) && i <= len(ladder)
-		// @ invariant acc(BinaryLadderStepsInv(ladder), p) && acc(utils.BytesMem(pk), p) && acc(utils.BytesMem(label), p)
-		// @ invariant acc(steps, 1/4) && len(steps) == len(ladder)
-		for i := 0; i < len(prf.Results) && i < len(ladder) && err == nil; i++ {
+		// @ invariant acc(ls.Inv(), p)
+		// @ invariant 0 <= i && i <= len(prf.Results) && i <= len(steps)
+		// @ invariant acc(steps, 1/4)
+		for i := 0; i < len(prf.Results) && i < len(steps) && err == nil; i++ {
 			// @ unfold PrefixSearchResultsInv(prf.Results)
 			// @ unfold prf.Results[i].Inv()
 			if prf.Results[i].ResultType == Inclusion {
-				// @ unfold acc(BinaryLadderStepsInv(ladder), p)
-				// @ unfold acc(ladder[i].Inv(), p)
-				if vrfOutput, ok := crypto.VRF_verify(pk, label, steps[i], ladder[i].Proof /*@, p @*/); !ok {
-					err = errors.New("VRF did not verify")
-				} else if ladder[i].Commitment == nil {
+				// @ unfold acc(ls.Inv(), p)
+				vrfOutput, vrfOk := utils.MapGet(ls.VrfOutputs, steps[i] /*@, p @*/)
+				commitment, commitmentOk := utils.MapGet(ls.Commitments, steps[i] /*@, p @*/)
+				// @ fold acc(ls.Inv(), p)
+				if !vrfOk || !commitmentOk {
 					err = errors.New("binary ladder misses commitment")
+				} else if len(vrfOutput) != sha256.Size {
+					// TODO: record length in MapSet() so that it can be guaranteed by MapGet() under SliceMapInv()
+					err = errors.New("VRF did not verify")
 				} else {
 					// Copy commitment
 					leaf /*@@@*/ := PrefixLeaf{
 						Vrf_output: vrfOutput,
-						Commitment: utils.Copy(ladder[i].Commitment /*@, p @*/),
+						Commitment: commitment,
 					}
 					prf.Results[i].Leaf = &leaf
 					// @ fold prf.Results[i].Leaf.Inv()
 				}
-				// @ fold acc(ladder[i].Inv(), p)
-				// @ fold acc(BinaryLadderStepsInv(ladder), p)
 			}
 			// @ fold prf.Results[i].Inv()
 			// @ fold PrefixSearchResultsInv(prf.Results)

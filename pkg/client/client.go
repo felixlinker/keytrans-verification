@@ -88,17 +88,13 @@ pred (s *SearchResponse) Inv() {
 }
 @*/
 
-// @ requires noPerm < p
-// @ requires acc(proofs.PrefixProofsInv(prfs)) && acc(proofs.BinaryLadderStepsInv(ladder))
-// @ preserves acc(utils.BytesMem(label), p)
+// @ requires noPerm < p && p <= 1
+// @ requires acc(proofs.PrefixProofsInv(prfs))
 // @ preserves acc(st.Inv(), p)
+// @ preserves acc(lookups.Inv(), p)
 // @ ensures err == nil ==> 0 < len(pts) && prefix.PrefixesInv(pts)
-func (st *UserState) buildPrefixes(label []byte, version uint64, prfs []*proofs.PrefixProof, ladder []*proofs.BinaryLadderStep /*@, ghost p perm @*/) (pts []*prefix.Tree, err error) {
-	// @ unfold acc(st.Inv(), p)
-	// @ unfold acc(st.Config.Inv(), p)
-	err = proofs.PullLeaves(prfs, ladder, st.Config.VrfPublicKey, label, version /*@, p/2 @*/)
-	// @ fold acc(st.Config.Inv(), p)
-	// @ fold acc(st.Inv(), p)
+func (st *UserState) buildPrefixes(lookups *proofs.Lookups, prfs []*proofs.PrefixProof /*@, ghost p perm @*/) (pts []*prefix.Tree, err error) {
+	err = proofs.PullLeaves(prfs, lookups /*@, p/2 @*/)
 	if err == nil {
 		pts, err = st.MkPrefixes(prfs /*@, p/2 @*/)
 	}
@@ -144,33 +140,48 @@ func (st *UserState) VerifyLatest(query *SearchRequest, resp *SearchResponse) (r
 	}
 
 	// Phase 3: Build prefix pts
-	var lookups *search.Lookups
+
+	// "Compute the commitment to the value of the target version with opening
+	// and value."  (§13.1)
+	var targetCommitment []byte
+	var targetCommitmentValue /*@@@*/ crypto.CommitmentValue
+	if err == nil {
+		targetCommitmentValue = crypto.CommitmentValue{
+			Opening: resp.Opening,
+			Label:   label,
+			Version: *resp.Version,
+			Update:  resp.Value,
+		}
+		// @ fold acc(targetCommitmentValue.Inv())
+		var ok bool
+		targetCommitment, ok = crypto.ComputeCommitment(&targetCommitmentValue /*@, perm(1/2) @*/)
+		// @ unfold acc(targetCommitmentValue.Inv())
+		if !ok {
+			err = errors.New("failed to compute commitment value for the target version")
+		}
+	}
+
+	var lookups *proofs.Lookups
 	if err == nil {
 		// @ unfold acc(st.Inv())
 		// @ unfold acc(st.Config.Inv())
-		lookups, err = search.MkLookups(label, *resp.Version, st.Config.VrfPublicKey, resp.Binary_ladder /*@, perm(1/2) @*/)
+		lookups, err = proofs.MkLookups(label, *resp.Version, st.Config.VrfPublicKey, resp.Binary_ladder, targetCommitment /*@, perm(1/2) @*/)
 		// @ fold acc(st.Config.Inv())
 		// @ fold acc(st.Inv())
 	}
 
 	var pts []*prefix.Tree
 	if err == nil {
-		pts, err = st.buildPrefixes(label, *resp.Version, resp.Search.Prefix_proofs, resp.Binary_ladder /*@, perm(1/2) @*/)
+		pts, err = st.buildPrefixes(lookups, resp.Search.Prefix_proofs /*@, perm(1/2) @*/)
 	}
 
 	// Phase 4: VerifyLatestKey
 	if err == nil {
 		// TODO: Monitoring
-		cv /*@@@*/ := crypto.CommitmentValue{
-			Opening: resp.Opening,
-			Label:   label,
-			Version: *resp.Version,
-			Update:  resp.Value,
-		}
-		// @ fold acc(cv.Inv())
+		// @ fold acc(targetCommitmentValue.Inv())
 		// @ ghost var p perm
-		_, err = VerifyLatestKey(&cv, lookups, pts /*@, perm(1/2) @*/)
-		// @ unfold acc(cv.Inv())
+		_, err = VerifyLatestKey(&targetCommitmentValue, lookups, pts /*@, perm(1/2) @*/)
+		// @ unfold acc(targetCommitmentValue.Inv())
 	}
 
 	// Phase 5: Single return
@@ -197,7 +208,7 @@ type MonitoringMapEntry struct {
 // // @		unfolding acc(resp.Inv(), p) in low(*resp.Version)
 // // @ decreases
 // returns an error if verification fails and a non-nil map entry if an entry needs to be monitored
-func VerifyLatestKey(cv *crypto.CommitmentValue, lookups *search.Lookups, prefixTrees []*prefix.Tree /*@, ghost p perm @*/) (entry *MonitoringMapEntry, err error) {
+func VerifyLatestKey(cv *crypto.CommitmentValue, lookups *proofs.Lookups, prefixTrees []*prefix.Tree /*@, ghost p perm @*/) (entry *MonitoringMapEntry, err error) {
 	// we use `err` to skip loop iterations instead of
 	// returning early, which is not yet supported by Gobra's hypermode.
 
@@ -215,7 +226,7 @@ func VerifyLatestKey(cv *crypto.CommitmentValue, lookups *search.Lookups, prefix
 	for idx := 0; idx < len(prefixTrees) && err == nil; idx++ {
 		// TODO: Check monitoring
 		// @ unfold acc(prefix.PrefixesInv(prefixTrees), p)
-		commitment, err = lookups.CheckPrefixTree(prefixTrees[idx] /*@, p/2 @*/)
+		commitment, err = search.CheckPrefixTree(lookups, prefixTrees[idx] /*@, p/2 @*/)
 		if commitment != nil && err == nil {
 			if !crypto.VerifyCommitmentValue(commitment, cv /*@, p @*/) {
 				err = errors.New("commitments did not match")
